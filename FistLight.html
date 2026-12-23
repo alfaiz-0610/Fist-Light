@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<title>Fist Light</title>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/hands.js" crossorigin="anonymous"></script>
+<style>
+  :root { color-scheme: light; --surface: #ffffff; --text: #17202a; --button: #17202a; --buttonText: #ffffff; }
+  @media (prefers-color-scheme: dark) {
+    :root { color-scheme: dark; --surface: #1c232c; --text: #f1f4f8; --button: #f1f4f8; --buttonText: #17202a; }
+  }
+  * { box-sizing: border-box; margin: 0; }
+  html, body { height: 100%; }
+  body { background: #000; font-family: system-ui, sans-serif; color: var(--text); transition: background .15s; }
+  #panel, #status { position: fixed; left: 50%; transform: translateX(-50%); background: var(--surface); }
+  #panel { top: 50%; translate: 0 -50%; width: min(90vw, 340px); padding: 24px; border-radius: 20px; }
+  h1 { font-size: 2rem; margin-bottom: 12px; }
+  ul { list-style: none; padding: 0; line-height: 2; }
+  button { width: 100%; margin-top: 16px; padding: 16px; font: 600 1.1rem system-ui; border: 0; border-radius: 12px; background: var(--button); color: var(--buttonText); }
+  #msg { margin-top: 10px; line-height: 1.4; text-align: center; }
+  #credit { margin-top: 12px; text-align: center; font-weight: 600; }
+  #status { top: calc(16px + env(safe-area-inset-top, 0px)); padding: 10px 18px; border-radius: 99px; font-weight: 600; white-space: nowrap; }
+  video { position: fixed; right: 12px; bottom: calc(12px + env(safe-area-inset-bottom, 0px)); width: 110px; border-radius: 12px; transform: scaleX(-1); opacity: 0; touch-action: none; pointer-events: none; }
+  #exit { position: fixed; z-index: 1; right: 12px; top: calc(16px + env(safe-area-inset-top, 0px)); width: auto; margin: 0; padding: 10px 16px; border-radius: 99px; font-size: 1rem; background: var(--surface); color: var(--text); }
+  [hidden] { display: none; }
+  #guide { position: fixed; inset: 0; z-index: 1; overflow-y: auto; background: var(--surface); padding: calc(24px + env(safe-area-inset-top, 0px)) 24px calc(24px + env(safe-area-inset-bottom, 0px)); line-height: 1.5; }
+  #guide h2 { font-size: 1.2rem; margin: 20px 0 6px; }
+  #guide ul, #guide ol { list-style-position: outside; padding-left: 22px; line-height: 1.6; }
+  #guide ul { list-style: disc; }
+</style>
+</head>
+<body>
+  <div id="panel">
+    <h1>Fist Light</h1>
+    <ul>
+      <li>✋ New finger shape: new color</li>
+      <li>👋 Wave or move: new color</li>
+      <li>✊ Fist: light off</li>
+    </ul>
+    <p><strong>Flashing colors. Avoid if anyone watching has light-sensitive seizures.</strong></p>
+    <button id="start">Start camera</button>
+    <button id="help">How to use</button>
+    <p id="msg" role="status"></p>
+    <p id="credit">Made by Alfaiz</p>
+  </div>
+  <div id="status" role="status" hidden>Show your hand</div>
+  <div id="guide" hidden>
+    <h1>How to use</h1>
+    <h2>Set up</h2>
+    <ol>
+      <li>Set screen brightness to maximum. Turn off night mode and auto-brightness, which dull the colors.</li>
+      <li>Stand the phone up facing you, about 30–60 cm away.</li>
+      <li>Dim the room, but keep a small lamp on your hand so the camera still sees it when the screen is black.</li>
+      <li>Tap Start camera and allow access.</li>
+      <li>Drag the camera view anywhere you like. Tap Exit to go back to the start screen.</li>
+    </ol>
+    <h2>Moves</h2>
+    <ul>
+      <li>Raise or lower fingers: new color.</li>
+      <li>Sweep your hand across: new color without changing shape.</li>
+      <li>Fist: blackout. Open your hand for a new color.</li>
+      <li>Take your hand out of view: the color stays on.</li>
+    </ul>
+    <h2>Make a show</h2>
+    <ul>
+      <li>Play music and change shape on the beat.</li>
+      <li>Count from one finger to five for a color run.</li>
+      <li>Hold a fist during the build-up, then open on the drop.</li>
+    </ul>
+    <h2>If it isn’t reacting</h2>
+    <ul>
+      <li>Show one hand, palm to the camera, fully in frame.</li>
+      <li>Add light to your hand and use a plain background.</li>
+      <li>Move a little slower, or reload the page.</li>
+    </ul>
+    <h2>Stay safe</h2>
+    <p>Flashing colors can cause seizures. Warn anyone watching, and stop if someone feels dizzy or strange.</p>
+    <button id="back">Back</button>
+  </div>
+  <button id="exit" hidden>Exit</button>
+  <video id="video" playsinline muted></video>
+
+<script>
+const $ = id => document.getElementById(id);
+const video = $('video'), btn = $('start'), msg = $('msg'), statusBox = $('status');
+let hands, hue = 0, seen = null, frames = 0, shape = null, spot = null;
+
+function setLight(color, label) {
+  document.body.style.background = color;
+  document.querySelector('meta[name="theme-color"]').content = color;
+  statusBox.textContent = label;
+}
+
+function onResults(results) {
+  const h = results.multiHandLandmarks && results.multiHandLandmarks[0];
+  if (!video.srcObject) return;   // the show was closed
+  if (!h) { seen = null; frames = 0; return; }   // no hand: keep the current light
+
+  // Which of the five fingers are open (the thumb is measured from the little finger's base)
+  const dist = (a, b) => Math.hypot(h[a].x - h[b].x, h[a].y - h[b].y);
+  const fingers = [[8, 6], [12, 10], [16, 14], [20, 18]]
+    .map(([tip, joint]) => dist(tip, 0) > dist(joint, 0) * 1.15);
+  const thumb = dist(4, 17) > dist(3, 17) * 1.1;
+  const fist = !fingers.includes(true);
+  const key = fist ? 'fist' : [thumb, ...fingers].map(Number).join('');
+
+  // Wait for 2 matching frames to ignore camera noise
+  frames = key === seen ? frames + 1 : 1;
+  seen = key;
+  if (frames < 2) return;
+
+  const moved = spot && Math.hypot(h[9].x - spot.x, h[9].y - spot.y) > 0.15;
+  if (key === shape && (fist || !moved)) return;
+
+  shape = key;
+  spot = { x: h[9].x, y: h[9].y };
+  if (fist) return setLight('#000000', 'Light off');
+  hue = (hue + 60 + Math.random() * 240) % 360;   // always clearly different from the last color
+  setLight(`hsl(${hue}, 100%, 50%)`, 'Light show');
+}
+
+let wake, session = 0, grab = null;
+const keepAwake = () => navigator.wakeLock?.request('screen').then(l => { wake = l; }).catch(() => {});
+
+async function loop(id) {
+  if (id !== session) return;
+  if (video.readyState >= 2) await hands.send({ image: video });
+  requestAnimationFrame(() => loop(id));
+}
+
+btn.onclick = async () => {
+  btn.disabled = true;
+  msg.textContent = 'Loading, this can take a few seconds…';
+  document.documentElement.requestFullscreen?.()?.catch(() => {});
+  try {
+    if (!navigator.mediaDevices) throw new Error('Open this page from an https:// link so the camera can work.');
+    if (!window.Hands) throw new Error('Hand tracking did not load. Check your internet and reload.');
+    video.srcObject = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: 640, height: 480 } });
+    await video.play();
+    if (!hands) {
+      const tracker = new Hands({ locateFile: f => `https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/${f}` });
+      tracker.setOptions({ maxNumHands: 1, modelComplexity: 0, minDetectionConfidence: 0.6, minTrackingConfidence: 0.5 });
+      tracker.onResults(onResults);
+      await tracker.initialize();
+      hands = tracker;
+    }
+    $('panel').hidden = true;
+    statusBox.hidden = $('exit').hidden = false;
+    video.style.opacity = 1;
+    video.style.pointerEvents = 'auto';
+    keepAwake();
+    loop(++session);
+  } catch (e) {
+    video.srcObject?.getTracks().forEach(t => t.stop());
+    video.srcObject = null;
+    msg.textContent = e.name === 'NotAllowedError'
+      ? 'Camera is blocked. Allow it in your browser settings, then tap Start camera again.'
+      : e.message;
+    btn.disabled = false;
+  }
+};
+
+$('exit').onclick = () => {
+  session++;   // stops the camera loop
+  video.srcObject.getTracks().forEach(t => t.stop());
+  video.srcObject = null;
+  video.style.opacity = 0;
+  video.style.pointerEvents = 'none';
+  seen = shape = spot = null;
+  frames = 0;
+  setLight('#000000', 'Show your hand');
+  statusBox.hidden = $('exit').hidden = true;
+  $('panel').hidden = false;
+  btn.disabled = false;
+  msg.textContent = '';
+  wake?.release().catch(() => {});
+  if (document.fullscreenElement) document.exitFullscreen();
+};
+
+// Drag the camera view, keeping it inside the screen
+video.onpointerdown = e => {
+  const r = video.getBoundingClientRect();
+  grab = { x: e.clientX - r.left, y: e.clientY - r.top };
+  video.setPointerCapture(e.pointerId);
+};
+video.onpointermove = e => {
+  if (!grab) return;
+  const place = (v, size, max) => Math.max(0, Math.min(v, max - size)) + 'px';
+  video.style.left = place(e.clientX - grab.x, video.offsetWidth, innerWidth);
+  video.style.top = place(e.clientY - grab.y, video.offsetHeight, innerHeight);
+  video.style.right = video.style.bottom = 'auto';
+};
+video.onpointerup = video.onpointercancel = () => { grab = null; };
+
+$('help').onclick = () => { $('guide').hidden = false; };
+$('back').onclick = () => { $('guide').hidden = true; };
+
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && !statusBox.hidden) keepAwake();
+});
+</script>
+</body>
+</html>
